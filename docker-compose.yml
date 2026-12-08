@@ -1,0 +1,127 @@
+# Local stack for the UPI reconciliation pipeline.
+#   minio              S3-compatible lake storage (bronze/silver/gold Delta tables)
+#   minio-init         one-shot: creates the lake bucket
+#   postgres           Airflow metadata DB + "recon" serving DB
+#   airflow-init       one-shot: migrates the Airflow DB and creates the admin user
+#   airflow-webserver  Airflow UI on http://localhost:8080
+#   airflow-scheduler  runs DAG tasks (LocalExecutor); PySpark jobs run in local mode here
+#
+# Start:  docker compose up -d --build
+# Smoke:  docker compose exec airflow-scheduler python /opt/project/tests/smoke_test.py
+
+x-airflow-common: &airflow-common
+  build:
+    context: ./docker/airflow-spark
+  image: upi-recon/airflow-spark:d1
+  env_file: .env
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY}
+    # Used by pipeline code to reach MinIO and the serving DB.
+    S3_ENDPOINT: http://minio:9000
+    RECON_DB_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/recon
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./pipeline:/opt/project/pipeline
+    - ./generator:/opt/project/generator
+    - ./tests:/opt/project/tests
+  depends_on: &airflow-depends
+    postgres:
+      condition: service_healthy
+    minio-init:
+      condition: service_completed_successfully
+
+services:
+  # MinIO's official images were removed from Docker Hub and quay.io (2025).
+  # Bitnami's archived build of the same MinIO server is used instead.
+  minio:
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    env_file: .env
+    environment:
+      MINIO_CONSOLE_PORT_NUMBER: "9001"
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # web console
+    volumes:
+      - minio-data:/bitnami/minio/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  minio-init:
+    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3
+    env_file: .env
+    depends_on:
+      minio:
+        condition: service_healthy
+    # MC_HOST_local points mc at MinIO without writing a config file.
+    # --ignore-existing makes this safe to rerun.
+    entrypoint: >
+      /bin/sh -c "
+      export MC_HOST_local=http://$${MINIO_ROOT_USER}:$${MINIO_ROOT_PASSWORD}@minio:9000 &&
+      mc mb --ignore-existing local/$${LAKE_BUCKET} &&
+      mc ls local
+      "
+
+  postgres:
+    image: postgres:16
+    env_file: .env
+    environment:
+      POSTGRES_DB: airflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  airflow-init:
+    <<: *airflow-common
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+    command: version
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    ports:
+      - "4040:4040"   # Spark UI while a job runs
+    depends_on:
+      <<: *airflow-depends
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  minio-data:
+  postgres-data:
