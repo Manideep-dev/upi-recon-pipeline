@@ -91,7 +91,7 @@ Real NPCI integration, real customer data, ML fraud detection (belongs to the se
 | D10 | Resume bullets and interview talking points |
 
 ## Current milestone
-D1: Docker Compose (MinIO, Postgres, PySpark + Delta, Airflow) + smoke test. (Update this line at the start of each day.)
+D2: Generator part 1: platform ledger to bronze. (Update this line at the start of each day.)
 
 ## Metrics to record (for the README)
 - Row counts and end-to-end runtime
