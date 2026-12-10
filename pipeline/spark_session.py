@@ -13,6 +13,8 @@ def get_spark(app_name: str) -> SparkSession:
         SparkSession.builder.appName(app_name)
         .master("local[*]")
         .config("spark.driver.memory", os.environ.get("SPARK_DRIVER_MEMORY", "2g"))
+        # UPI runs on Indian time: dates and timestamps are interpreted in IST.
+        .config("spark.sql.session.timeZone", "Asia/Kolkata")
         # Delta Lake: SQL extension + catalog so Delta tables, MERGE and history work.
         .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
         .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")

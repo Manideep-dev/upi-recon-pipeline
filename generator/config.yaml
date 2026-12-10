@@ -1,0 +1,17 @@
+# Synthetic data generator settings. All data is synthetic.
+# Same seed + same settings => byte-for-byte the same data (reruns are idempotent).
+
+seed: 42
+
+ledger:
+  total_rows: 1000000        # D2-D7 run at 1M. Scale up only in D8.
+  start_date: "2026-11-01"   # first business date
+  num_days: 7                # rows are spread evenly across these days
+  num_merchants: 500
+  merchant_skew: 3.0         # >1 means a few merchants get most transactions (realistic, and useful for D8)
+  failed_rate: 0.02          # share of payments that FAILED (no money moved)
+  amount_min: 10.00          # INR
+  amount_max: 50000.00       # INR, amounts are log-uniform: many small, few large
+
+paths:
+  landing_ledger: "landing/ledger"   # raw CSV "exports", one folder per business_date
