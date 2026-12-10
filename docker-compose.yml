@@ -40,11 +40,9 @@ services:
   minio:
     image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     env_file: .env
-    environment:
-      MINIO_CONSOLE_PORT_NUMBER: "9001"
+    # This build has no web console; browse with `docker compose exec minio mc ls local/lake`.
     ports:
       - "9000:9000"   # S3 API
-      - "9001:9001"   # web console
     volumes:
       - minio-data:/bitnami/minio/data
     healthcheck:

@@ -7,7 +7,7 @@ A daily batch pipeline that reconciles UPI/payment transactions across three sou
 
 | Service | What it does | URL |
 | --- | --- | --- |
-| `minio` | S3-compatible lake storage (`s3a://lake/...`) | API http://localhost:9000, console http://localhost:9001 |
+| `minio` | S3-compatible lake storage (`s3a://lake/...`) | API http://localhost:9000 (no web console in this build; browse with `mc`, see below) |
 | `minio-init` | One-shot: creates the `lake` bucket | - |
 | `postgres` | Airflow metadata DB (`airflow`) + serving DB (`recon`) | localhost:5432 |
 | `airflow-init` | One-shot: migrates the Airflow DB, creates the admin user | - |
@@ -39,6 +39,22 @@ The smoke test checks that:
 2. The Postgres `recon` DB accepts queries.
 3. Airflow reports a healthy metadata DB and scheduler.
 
+### Browse the lake
+
+Bitnami's MinIO build has no browser console, so use the `mc` client inside the MinIO container:
+
+```powershell
+docker compose exec minio mc ls local/lake
+```
+
+```powershell
+docker compose exec minio mc du --depth 2 local/lake
+```
+
+```powershell
+docker compose exec minio mc find local/lake/landing/settlement/settlement_date=2026-11-03 --name "*.csv" --exec "mc head -n 5 {}"
+```
+
 ### Stop
 
 ```powershell
@@ -65,7 +81,7 @@ docker compose exec airflow-scheduler python /opt/project/generator/generate_led
 ```
 
 ```powershell
-docker compose exec airflow-scheduler python /opt/project/pipeline/bronze/ingest_ledger.py --start-date 2026-11-01 --end-date 2026-11-07
+docker compose exec airflow-scheduler python /opt/project/pipeline/bronze/ingest.py --source ledger --start-date 2026-11-01 --end-date 2026-11-07
 ```
 
 ```powershell
@@ -78,3 +94,57 @@ The check validates row counts, uniqueness, formats, ranges, the failed share an
 | --- | --- |
 | Generate ledger CSVs | ~11 s |
 | Ingest to bronze Delta | ~16-18 s |
+
+## Settlement, bank and fault injection (D3)
+
+`generator/generate_downstream.py` rebuilds the same ledger from the seed and produces what the other two parties report, with deliberate faults, plus the **ground-truth labels** that say what recon should find for every payment.
+
+```
+settlement report  ->  s3a://lake/landing/settlement/settlement_date=YYYY-MM-DD/*.csv   (normal cycle: T+1)
+bank statement     ->  s3a://lake/landing/bank/value_date=YYYY-MM-DD/*.csv
+labels             ->  s3a://lake/ground_truth/recon_labels                            (Delta)
+```
+
+Only SUCCESS payments go downstream; FAILED payments moved no money and are outside recon. Each SUCCESS payment gets at most one fault (rates in `generator/config.yaml`):
+
+| Injected fault | Settlement report | Bank statement | Expected status | Count (1M run) |
+| --- | --- | --- | --- | --- |
+| none | 1 SALE, SETTLED | 1 credit | `matched` | 946,092 |
+| missing_in_settlement | nothing | nothing | `missing_in_settlement` | 4,886 |
+| missing_in_bank | 1 SALE, SETTLED | nothing | `missing_in_bank` | 4,764 |
+| amount_mismatch | amount 1-10% off, or correct if only the bank is off | wrong amount credited | `amount_mismatch` | 4,869 |
+| duplicate | 2 SALE rows, 2 settlement ids | 2 credits | `duplicate` | 2,862 |
+| reversed | SALE + REVERSAL | nothing | `reversed_or_refunded` | 4,993 |
+| late_arrival | PENDING at T+1, SETTLED 1-2 days later | credit on the later day | `pending` | 9,835 |
+| exact_duplicate_row | same line twice in one file (settlement or bank) | | `matched` (silver removes the copy) | 1,953 |
+
+`pending` is defined against the normal T+1 cycle: when recon looks at the T+1 settlement report, a late payment shows as PENDING.
+
+Two kinds of duplicates are injected on purpose: a **business duplicate** (paid twice, a real money problem that recon must flag) and an **exact duplicate row** (a file delivery glitch that silver dedup must remove without flagging).
+
+All three sources load into bronze with the same ingest script:
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/generator/generate_downstream.py
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/bronze/ingest.py --source settlement --start-date 2026-11-02 --end-date 2026-11-10
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/bronze/ingest.py --source bank --start-date 2026-11-02 --end-date 2026-11-10
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/tests/check_downstream.py
+```
+
+The check gathers the evidence for every labelled payment from bronze settlement and bank, and confirms the files really show the injected fault (0 wrong out of 980,254). It also checks fault rates against the config and that no downstream row lacks a SUCCESS payment. Reruns give the same fingerprint.
+
+| Metric (1M ledger rows, laptop) | Value |
+| --- | --- |
+| Labelled SUCCESS payments | 980,254 |
+| Settlement rows / bank rows | 994,027 / 969,457 |
+| Generate settlement + bank + labels | ~22 s |
+| Ingest settlement / bank to bronze | ~16 s each |

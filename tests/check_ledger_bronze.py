@@ -1,6 +1,6 @@
 """D2 check: is the bronze ledger complete and sane?
 
-Run (after generate_ledger.py and ingest_ledger.py):
+Run (after generate_ledger.py and `ingest.py --source ledger`):
     docker compose exec airflow-scheduler python /opt/project/tests/check_ledger_bronze.py
 
 It also prints a fingerprint of the business columns. Run the generator and

@@ -16,12 +16,13 @@ def load_config(path: str = CONFIG_PATH) -> dict:
         return yaml.safe_load(f)
 
 
-def uniform(seed: int, salt: str) -> Column:
+def uniform(seed: int, salt: str, key: str = "id") -> Column:
     """A repeatable "random" number in [0, 1) for each row.
 
-    It is a hash of (row id, seed, salt), not rand(). So the same row always
+    It is a hash of (row key, seed, salt), not rand(). So the same row always
     gets the same value, no matter how Spark splits the work. That is what
     makes the generator deterministic and reruns idempotent.
     The salt gives each column its own independent stream of numbers.
+    key is the column that identifies the row ("id" in the ledger, "rrn" later).
     """
-    return F.pmod(F.xxhash64(F.col("id"), F.lit(seed), F.lit(salt)), F.lit(_PRIME)) / F.lit(_PRIME)
+    return F.pmod(F.xxhash64(F.col(key), F.lit(seed), F.lit(salt)), F.lit(_PRIME)) / F.lit(_PRIME)

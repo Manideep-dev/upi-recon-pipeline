@@ -13,5 +13,25 @@ ledger:
   amount_min: 10.00          # INR
   amount_max: 50000.00       # INR, amounts are log-uniform: many small, few large
 
+downstream:
+  settlement_lag_days: 1     # normal cycle: a payment on day D settles on D+1 (T+1)
+  late_extra_days_max: 2     # a late payment settles 1..2 days after its normal date
+  mismatch_pct_min: 0.01     # amount mismatches are off by 1%..10% of the amount
+  mismatch_pct_max: 0.10
+
+# Share of SUCCESS payments that get each fault. Each payment gets at most one.
+# Everything left over is clean (expected status "matched").
+faults:
+  missing_in_settlement: 0.005   # network never settled it
+  missing_in_bank: 0.005         # settled, but money never reached the merchant's bank
+  amount_mismatch: 0.005         # settlement or bank amount differs from the ledger
+  duplicate: 0.003               # settled and paid twice (business duplicate)
+  reversed: 0.005                # payment reversed/refunded before payout
+  late_arrival: 0.010            # settles in a later cycle (pending at T+1)
+  exact_duplicate_row: 0.002     # same line delivered twice in a file (silver must dedup)
+
 paths:
-  landing_ledger: "landing/ledger"   # raw CSV "exports", one folder per business_date
+  landing_ledger: "landing/ledger"           # raw CSV "exports", one folder per business_date
+  landing_settlement: "landing/settlement"   # one folder per settlement_date
+  landing_bank: "landing/bank"               # one folder per value_date
+  ground_truth: "ground_truth/recon_labels"  # Delta table: expected recon status per payment
