@@ -148,3 +148,61 @@ The check gathers the evidence for every labelled payment from bronze settlement
 | Settlement rows / bank rows | 994,027 / 969,457 |
 | Generate settlement + bank + labels | ~22 s |
 | Ingest settlement / bank to bronze | ~16 s each |
+
+## Bronze to silver (D4)
+
+`pipeline/silver/transform.py` turns each bronze table into a typed, deduplicated silver table. The rules for every source (types, natural key, required columns, formats, allowed values, amount limit) live in `pipeline/silver/rules.py`.
+
+```
+bronze/<source>  ->  silver/<source>               typed, one row per key (txn_id / settlement_id / bank_txn_id)
+                     silver/_quarantine/<source>    rows that broke a rule: raw strings + _dq_errors
+                     silver/_dq_report              one row per source, date and check
+```
+
+For each source:
+
+1. **Validate** every bronze row: required columns, types, formats (12-digit RRN), allowed values, `0 < amount <= 1,00,000` (the UPI limit) and one date rule (ledger `txn_ts` falls on its business date; settlement never before its transaction date). A bad row goes to quarantine with every reason, never silently dropped.
+2. **Cast** good rows to silver types (`decimal(12,2)` amounts, real dates and timestamps).
+3. **Remove exact duplicates**: rows with identical business values collapse to one; `_copies` records how many arrived.
+4. **Key check**: if a key still has two *different* versions, all versions go to quarantine. Silver never guesses which one is true.
+5. **Referential sanity** (settlement, bank): count rows whose RRN is missing from the silver ledger, belongs to a FAILED payment, or names another merchant. These rows stay in silver, because they are what recon must flag; the report lists them as warnings.
+
+A **business duplicate** (two settlement ids for one RRN, paid twice) is not removed: both rows stay in silver for recon to flag as `duplicate`.
+
+The job writes silver, quarantine and report with Delta `replaceWhere` on the requested dates, so reruns give identical results. If more than 1% of a day's rows are quarantined, it still writes everything and then exits with an error, so a broken file stops the pipeline instead of reaching recon.
+
+Run the ledger first, because settlement and bank are checked against the silver ledger:
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/silver/transform.py --source ledger --start-date 2026-11-01 --end-date 2026-11-07
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/silver/transform.py --source settlement --start-date 2026-11-02 --end-date 2026-11-10
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/silver/transform.py --source bank --start-date 2026-11-02 --end-date 2026-11-10
+```
+
+Checks:
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/tests/check_silver_rules.py
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/tests/check_silver.py
+```
+
+`check_silver_rules.py` runs the rules on hand-made rows in memory (no MinIO needed), one row per rule. `check_silver.py` checks the real silver tables against the D3 labels: planted exact copies are gone, business duplicates are still there, nothing is quarantined on clean data, and every report check passed. It prints a fingerprint to prove reruns are identical.
+
+Each silver run prints its report rows (counts, warnings, and any rule that failed), and `check_silver.py` prints the totals.
+
+| Metric (1M ledger rows, first run on a 4-core cloud machine, local disk instead of MinIO) | Value |
+| --- | --- |
+| Silver rows: ledger / settlement / bank | 1,000,000 / 993,058 / 968,473 |
+| Exact duplicate copies removed: settlement / bank | 969 / 984 (matches the planted copies) |
+| Rows quarantined | 0 |
+| Business duplicates kept (2 rows each) | 2,862 RRNs in settlement and in bank |
+| Silver run time: ledger / settlement / bank | ~55 s / ~65-70 s / ~70 s (laptop numbers to be measured) |
