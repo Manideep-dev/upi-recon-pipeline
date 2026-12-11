@@ -91,7 +91,7 @@ Real NPCI integration, real customer data, ML fraud detection (belongs to the se
 | D10 | Resume bullets and interview talking points |
 
 ## Current milestone
-D4: Bronze to silver: schema, dedup, data quality checks. (Update this line at the start of each day.)
+D5: Recon engine, gold exceptions + merchant summary, validate vs ground truth. (Update this line at the start of each day.)
 
 ## Metrics to record (for the README)
 - Row counts and end-to-end runtime
