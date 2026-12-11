@@ -199,10 +199,13 @@ docker compose exec airflow-scheduler python /opt/project/tests/check_silver.py
 
 Each silver run prints its report rows (counts, warnings, and any rule that failed), and `check_silver.py` prints the totals.
 
-| Metric (1M ledger rows, first run on a 4-core cloud machine, local disk instead of MinIO) | Value |
+| Metric (1M ledger rows, laptop, 16 cores, MinIO) | Value |
 | --- | --- |
 | Silver rows: ledger / settlement / bank | 1,000,000 / 993,058 / 968,473 |
 | Exact duplicate copies removed: settlement / bank | 969 / 984 (matches the planted copies) |
 | Rows quarantined | 0 |
+| Referential warnings (RRN not in ledger, FAILED payment, other merchant) | 0 |
 | Business duplicates kept (2 rows each) | 2,862 RRNs in settlement and in bank |
-| Silver run time: ledger / settlement / bank | ~55 s / ~65-70 s / ~70 s (laptop numbers to be measured) |
+| Silver run time: ledger / settlement / bank (Spark job) | ~46 s / ~55 s / ~55 s |
+| Silver run time incl. Spark startup: ledger / settlement / bank | ~55-60 s / ~64-66 s / ~65-67 s |
+| Rerun fingerprint (`check_silver.py`) | identical (`-879526137409`) |
