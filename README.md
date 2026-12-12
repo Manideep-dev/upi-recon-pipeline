@@ -209,3 +209,79 @@ Each silver run prints its report rows (counts, warnings, and any rule that fail
 | Silver run time: ledger / settlement / bank (Spark job) | ~46 s / ~55 s / ~55 s |
 | Silver run time incl. Spark startup: ledger / settlement / bank | ~55-60 s / ~64-66 s / ~65-67 s |
 | Rerun fingerprint (`check_silver.py`) | identical (`-879526137409`) |
+
+## Reconciliation engine and gold (D5)
+
+`pipeline/recon/reconcile.py` gives every SUCCESS payment exactly one of the seven recon statuses. The rules are not in the code: they live in `pipeline/recon/recon_rules.yaml` as an ordered decision table.
+
+```
+silver/ledger + silver/settlement + silver/bank  ->  gold/recon_results          every payment: status, reason, evidence
+  (joined on rrn)                                     gold/recon_exceptions       only payments that are not matched
+gold/recon_results                               ->  gold/merchant_daily_summary one row per merchant per business date
+```
+
+How a status is decided:
+
+1. **Scope**: SUCCESS payments in the silver ledger for the business dates. FAILED payments moved no money and are not reconciled.
+2. **Cutoff**: for business date D, only settlement and bank records dated up to D+1 count (the normal T+1 cycle, `settlement_lag_days`). A rerun of a date therefore always sees the same records.
+3. **Evidence** per payment, from settlement and bank up to the cutoff: SALE rows, SETTLED rows, PENDING rows, REVERSAL rows, bank credits, and whether any amount differs from the ledger (`amount_tolerance_inr`, 0.00 by default).
+4. **Decision table**: rules are checked top to bottom and the first match wins, so a payment with several problems gets the highest-priority one.
+
+| Priority | Status | Rule (evidence) |
+| --- | --- | --- |
+| 1 | `reversed_or_refunded` | `reversal_rows > 0` (no payout is then expected, so a missing credit is correct) |
+| 2 | `duplicate` | `settled_sale_rows > 1 OR bank_credits > 1` (paid twice outranks an amount difference) |
+| 3 | `pending` | `pending_sale_rows > 0 AND settled_sale_rows = 0` |
+| 4 | `missing_in_settlement` | `sale_rows = 0` |
+| 5 | `amount_mismatch` | `settlement_amount_off OR bank_amount_off` |
+| 6 | `missing_in_bank` | `bank_credits = 0` |
+| 7 | `matched` | everything else |
+
+The engine turns the table into one SQL `CASE WHEN`, and refuses a rules file with an unknown status, a status listed twice, or no catch-all last rule. Every exception carries a human-readable `reason` from the same file.
+
+The merchant summary gives per merchant and day: payments, ledger amount, matched and exception payments and amounts, net settled amount, bank credited amount, `bank_minus_ledger` (negative = money still owed to the merchant, positive = overpaid), match rate, and a count per status.
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/recon/reconcile.py --start-date 2026-11-01 --end-date 2026-11-07
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/gold/merchant_summary.py --start-date 2026-11-01 --end-date 2026-11-07
+```
+
+Checks:
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/tests/check_recon_rules.py
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/tests/check_recon.py
+```
+
+`check_recon_rules.py` runs the decision table on hand-made evidence rows (no MinIO needed), including priority cases where two things are wrong at once, and checks that a broken rules file is rejected. `check_recon.py` scores the gold results against the D3 ground-truth labels: confusion matrix, recall and precision per status, detection rate, false alarms, and that the exceptions and summary tables agree with the results.
+
+### Accuracy vs the injected faults (1M ledger rows)
+
+| Status | Injected (expected) | Detected by recon | Recall | Precision |
+| --- | --- | --- | --- | --- |
+| `matched` | 948,045 | 948,045 | 100% | 100% |
+| `pending` | 9,835 | 9,835 | 100% | 100% |
+| `reversed_or_refunded` | 4,993 | 4,993 | 100% | 100% |
+| `missing_in_settlement` | 4,886 | 4,886 | 100% | 100% |
+| `amount_mismatch` | 4,869 | 4,869 | 100% | 100% |
+| `missing_in_bank` | 4,764 | 4,764 | 100% | 100% |
+| `duplicate` | 2,862 | 2,862 | 100% | 100% |
+
+- Injected fault rate: 32,209 of 980,254 SUCCESS payments (3.29%). Detection rate: 32,209 / 32,209 (100%), with 0 false alarms on clean payments.
+- The 1,953 exact duplicate lines planted in D3 end up `matched`, as intended: silver removed the copies, so recon never sees them.
+- 100% is expected here, because the generator and the rules were designed together on synthetic data. The value of the check is that any change to the rules, cutoff or silver logic that breaks a case shows up immediately as a number below 100%.
+
+| Metric (1M ledger rows, laptop, MinIO) | Value |
+| --- | --- |
+| Payments reconciled | 980,254 (INR 5,748,115,828.76) |
+| Exceptions | 32,209 |
+| Merchant-days in the summary | 3,500 (500 merchants x 7 days) |
+| Recon run time (Spark job / incl. startup) | ~70-74 s / ~79 s |
+| Merchant summary run time (Spark job / incl. startup) | ~39 s / ~48 s |
+| Rerun fingerprint (`check_recon.py`) | identical (`-539121524837`), also after re-reconciling one day alone |

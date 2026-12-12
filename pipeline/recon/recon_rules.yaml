@@ -1,0 +1,57 @@
+# Reconciliation rules. The recon engine reads this file; no rule is hardcoded.
+#
+# Recon scope: every SUCCESS payment in the silver ledger for a business date.
+# (FAILED payments moved no money, so they are not reconciled.)
+
+# Cutoff: recon for business date D only looks at settlement and bank records
+# dated up to D + settlement_lag_days (the normal T+1 cycle). Anything arriving
+# later belongs to a later cycle. This keeps a date's result fixed on reruns.
+settlement_lag_days: 1
+
+# Amounts closer than this (in INR) count as equal. 0.00 = must match to the paisa.
+amount_tolerance_inr: 0.00
+
+# The decision table. The engine works out these evidence columns for each payment:
+#   sale_rows            SALE lines in the settlement report (any status)
+#   settled_sale_rows    SALE lines with status SETTLED
+#   pending_sale_rows    SALE lines with status PENDING
+#   reversal_rows        REVERSAL lines
+#   settlement_amount_off  true if any SALE amount differs from the ledger amount
+#   bank_credits         credits in the bank statement
+#   bank_amount_off      true if any bank credit differs from the ledger amount
+#
+# Rules are checked top to bottom and the FIRST match wins, so every payment
+# gets exactly one status. The order is the priority when several things are wrong.
+statuses:
+  - status: reversed_or_refunded
+    # Checked first: once the network reverses a payment, no payout is expected,
+    # so a missing bank credit is correct, not a problem.
+    when: "reversal_rows > 0"
+    reason: "Network reported a REVERSAL: the payment was reversed or refunded"
+
+  - status: duplicate
+    # Paid twice is the costliest error, so it outranks an amount difference.
+    when: "settled_sale_rows > 1 OR bank_credits > 1"
+    reason: "Settled or credited more than once for one payment"
+
+  - status: pending
+    # The network has it but deferred it to a later cycle. Not yet a problem.
+    when: "pending_sale_rows > 0 AND settled_sale_rows = 0"
+    reason: "Network marked it PENDING at the cutoff: settles in a later cycle"
+
+  - status: missing_in_settlement
+    when: "sale_rows = 0"
+    reason: "No settlement record by the cutoff"
+
+  - status: amount_mismatch
+    when: "settlement_amount_off OR bank_amount_off"
+    reason: "Settlement or bank amount differs from the ledger amount"
+
+  - status: missing_in_bank
+    when: "bank_credits = 0"
+    reason: "Settled, but no credit in the merchant's bank account by the cutoff"
+
+  - status: matched
+    # Catch-all: settled once, credited once, same amount everywhere.
+    when: "true"
+    reason: ""
