@@ -1,7 +1,110 @@
 # upi-recon-pipeline
-A daily batch pipeline that reconciles UPI/payment transactions across three sources (platform ledger, NPCI/acquirer settlement report, bank credits), flags every mismatch, and serves merchant settlement reports through a FastAPI layer.
+
+A daily batch pipeline that reconciles UPI payments across three sources (the platform ledger, the NPCI/acquirer settlement report and the merchant's bank statement credits), gives every payment exactly one reconciliation status, and serves merchant settlement reports through a FastAPI layer.
 
 > All data is synthetic. File formats are simplified and are **not** real NPCI layouts.
+
+**Stack:** PySpark 3.5, Delta Lake 3.2, MinIO (S3), Airflow 2.10, PostgreSQL 16, FastAPI, all local with Docker Compose. No paid cloud services.
+
+## Results
+
+| | |
+| --- | --- |
+| Recon accuracy vs the ground-truth answer key | **100%** at 1M, 5M and 10M ledger rows (980,254 / 4,900,428 / 9,800,888 payments) |
+| Injected faults caught | 32,209 / 161,928 / 323,918 (100%), **0 false alarms** on clean payments |
+| End-to-end pipeline, bronze to Postgres | 1M rows: 310 s - 5M: 431 s - 10M: 671 s (laptop, 16 cores) |
+| Performance pass (5M rows) | out-of-memory failure fixed; 519.5 s to 431.3 s (**-17%**); files per table ~1,400 to 7 |
+| Idempotency | reruns and backfills give identical data fingerprints at every layer |
+| Tests and checks | 22 API tests + 8 data checks (rules unit checks, bronze, downstream, silver, recon, Postgres), all passing |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph sources["Source systems (synthetic)"]
+        L["Platform ledger"]
+        S["Settlement report (T+1)"]
+        B["Bank statement"]
+        GT[("Ground-truth labels")]
+    end
+    subgraph lake["MinIO s3a://lake, Delta Lake"]
+        BR[("Bronze: raw")]
+        SI[("Silver: typed, deduped, validated")]
+        Q[("Quarantine + DQ report")]
+        GO[("Gold: recon results,<br/>exceptions, merchant summary")]
+    end
+    PG[("Postgres: serving tables")]
+    API["FastAPI"]
+    AF{{"Airflow: daily + backfill DAGs"}}
+    L --> BR
+    S --> BR
+    B --> BR
+    BR --> SI
+    BR -.-> Q
+    SI -->|"quality gate, recon on rrn"| GO
+    GT -.->|"validates"| GO
+    GO --> PG --> API
+    API -->|"POST /pipeline/backfill"| AF
+    AF -.->|"runs every step"| BR
+```
+
+Details, components and a cloud mapping (AWS, Azure, Databricks): [docs/architecture.md](docs/architecture.md).
+
+1. **Generate**: a deterministic PySpark generator writes 1M ledger payments over 7 days, then the settlement and bank files with 7 injected fault types, plus a ground-truth label per payment.
+2. **Bronze**: each daily file is loaded as raw strings with lineage columns.
+3. **Silver**: rows are validated against per-source contracts; bad rows go to quarantine with their reasons; exact duplicate lines are removed, business duplicates kept; a data quality report is written and a gate stops the run if a day is broken.
+4. **Gold**: recon joins the three sources on `rrn` and applies an ordered decision table from `pipeline/recon/recon_rules.yaml` (first match wins) with a T+1 cutoff, giving one of `matched`, `amount_mismatch`, `missing_in_settlement`, `missing_in_bank`, `duplicate`, `reversed_or_refunded`, `pending`. A merchant daily settlement summary is built from the results.
+5. **Serve**: gold is loaded into Postgres in one transaction and exposed by FastAPI; Airflow runs everything daily or as a parameterised backfill.
+
+## Quick start
+
+```powershell
+Copy-Item .env.example .env   # then replace the change-me values
+```
+
+```powershell
+docker compose up -d --build
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/run_all.py --start-date 2026-11-01 --end-date 2026-11-07 --generate --label first_run
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/tests/check_recon.py
+```
+
+Then open http://localhost:8000/docs (API) and http://localhost:8080 (Airflow). Every step can also be run on its own; the sections below list the commands per stage.
+
+## Design decisions and tradeoffs
+
+| Decision | Why | Tradeoff |
+| --- | --- | --- |
+| Join on `rrn` | The only key present in all three records | Assumes the network and bank always carry the RRN; real feeds sometimes need fuzzy matching on amount and time |
+| Ordered decision table in YAML, first match wins | Rules are reviewable and changeable without code; the order is the priority when several things are wrong | Each payment gets one status, so a secondary problem is not shown (the evidence columns still are) |
+| Fixed T+1 cutoff | Makes `pending` precise and results stable on reruns | A payment that settles later stays `pending` for that date until the date is reconciled again |
+| Synthetic data with an answer key | Accuracy is measured, not claimed | 100% reflects rules and generator designed together; real data would surface new cases |
+| Quarantine instead of drop, plus a 1% gate | Nothing disappears silently; a broken file stops the run instead of looking like thousands of missing payments | A bad day blocks recon until someone looks |
+| Two kinds of duplicates | File glitches are removed in silver; paid-twice is a money problem for recon | Needs a stable natural key per source |
+| Delta `replaceWhere` + transactional Postgres reload | Idempotent retries and backfills, readers never see half a day | Rewrites whole dates rather than single rows (MERGE would be needed for row-level corrections) |
+| Spark local mode inside Airflow, one session per task | Small stack, per-step retries | ~10-15 s JVM start-up per step; does not scale out (see the cloud mapping) |
+| Postgres holds only what the API serves | 32k exceptions and summaries instead of 980k results | Per-payment lookups for matched payments need the lake |
+| `repartition(date)` before every partitioned write | One file per date, fixed an out-of-memory failure at 5M rows | Write parallelism is limited to the number of dates per run |
+
+## Repository layout
+
+```
+generator/   synthetic data generator + config.yaml (rows, dates, fault rates)
+pipeline/    bronze/ silver/ recon/ gold/ serving/, spark_session.py, run_all.py, analyze_skew.py
+dags/        Airflow DAGs: upi_recon_daily, upi_recon_backfill, generate_synthetic_data
+api/         FastAPI service
+tests/       data checks (check_*.py) and API tests (test_api.py)
+docs/        architecture.md, performance.md, interview.md, metrics/*.json
+```
+
+---
+
+# Build log: every stage in detail
 
 ## Local stack (Docker Compose)
 
@@ -12,6 +115,7 @@ A daily batch pipeline that reconciles UPI/payment transactions across three sou
 | `postgres` | Airflow metadata DB (`airflow`) + serving DB (`recon`) | localhost:5432 |
 | `airflow-init` | One-shot: migrates the Airflow DB, creates the admin user | - |
 | `airflow-webserver` | Airflow UI | http://localhost:8080 |
+| `api` | FastAPI over the Postgres serving DB | http://localhost:8000 (docs at /docs) |
 | `airflow-scheduler` | Runs DAG tasks. PySpark + Delta run here in local mode | Spark UI http://localhost:4040 (while a job runs) |
 
 MinIO's official Docker images were removed from Docker Hub and quay.io in 2025, so the stack uses Bitnami's archived build of the same server (`bitnamilegacy/minio`). Any S3-compatible MinIO works, because Spark only talks to it over the S3 API.
