@@ -1,0 +1,7 @@
+# FastAPI service (D7). Pinned for reproducible builds.
+fastapi==0.115.6
+uvicorn==0.32.1
+psycopg2-binary==2.9.10
+# Tests only: FastAPI's TestClient needs httpx.
+httpx==0.27.2
+pytest==8.3.4

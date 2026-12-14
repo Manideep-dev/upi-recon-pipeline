@@ -91,7 +91,7 @@ Real NPCI integration, real customer data, ML fraud detection (belongs to the se
 | D10 | Resume bullets and interview talking points |
 
 ## Current milestone
-D6: Airflow DAGs, idempotent backfill, load gold into Postgres. (Update this line at the start of each day.)
+D7: FastAPI endpoints + tests. (Update this line at the start of each day.)
 
 ## Metrics to record (for the README)
 - Row counts and end-to-end runtime

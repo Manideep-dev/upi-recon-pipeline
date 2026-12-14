@@ -5,6 +5,7 @@
 #   airflow-init       one-shot: migrates the Airflow DB and creates the admin user
 #   airflow-webserver  Airflow UI on http://localhost:8080
 #   airflow-scheduler  runs DAG tasks (LocalExecutor); PySpark jobs run in local mode here
+#   api                FastAPI over the Postgres serving DB on http://localhost:8000 (docs at /docs)
 #
 # Start:  docker compose up -d --build
 # Smoke:  docker compose exec airflow-scheduler python /opt/project/tests/smoke_test.py
@@ -20,6 +21,8 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
     AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_WEBSERVER_SECRET_KEY}
+    # REST API accepts the admin login (used by the FastAPI backfill endpoint) and UI sessions.
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth,airflow.api.auth.backend.session
     # Used by pipeline code to reach MinIO and the serving DB.
     S3_ENDPOINT: http://minio:9000
     RECON_DB_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/recon
@@ -28,6 +31,7 @@ x-airflow-common: &airflow-common
     - ./pipeline:/opt/project/pipeline
     - ./generator:/opt/project/generator
     - ./tests:/opt/project/tests
+    - ./docs:/opt/project/docs        # run_all.py writes timing metrics to docs/metrics
   depends_on: &airflow-depends
     postgres:
       condition: service_healthy
@@ -118,6 +122,29 @@ services:
       <<: *airflow-depends
       airflow-init:
         condition: service_completed_successfully
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./api
+    image: upi-recon/api:d7
+    env_file: .env
+    environment:
+      RECON_DB_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/recon
+      AIRFLOW_URL: http://airflow-webserver:8080
+    ports:
+      - "8000:8000"   # API + docs at http://localhost:8000/docs
+    volumes:
+      - ./api:/app/api
+      - ./tests:/app/tests
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
 volumes:

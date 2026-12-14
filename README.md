@@ -333,3 +333,36 @@ docker compose exec airflow-scheduler python /opt/project/tests/check_postgres.p
 | Daily DAG, 1 business date | 5 min 29 s (mostly Spark start-up per task) |
 | Rows served in Postgres | 49 date-status totals, 32,209 exceptions, 3,500 merchant-days |
 | Postgres vs gold | identical counts and amounts; fingerprint unchanged after a daily rerun |
+
+## API (D7)
+
+A FastAPI service (`api/`, container `api`) serves the Postgres tables. Interactive docs: http://localhost:8000/docs
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /recon/{date}/summary` | Total payments and amount for a business date, matched vs exceptions, match rate, and totals per status |
+| `GET /mismatches?merchant=&type=&date=&limit=&offset=` | Exceptions with their reason and evidence, filtered by merchant, mismatch type and date, paged |
+| `GET /settlements/{merchant}/{date}` | A merchant's daily settlement summary: ledger, matched, settled and bank-credited amounts, `bank_minus_ledger`, counts per status |
+| `GET /pipeline/runs?limit=` | Recent Airflow DAG runs from the run log, newest first |
+| `POST /pipeline/backfill` | Starts the `upi_recon_backfill` DAG for `{"start_date", "end_date"}` (at most 31 days) through Airflow's REST API; returns 202 and the DAG run id |
+| `GET /health` | Liveness, including a database round trip |
+
+Inputs are validated by FastAPI and Pydantic: a malformed date, merchant id (`M` + 5 digits), unknown mismatch type, `matched` as a mismatch type, or an inverted backfill range returns 422; a date or merchant with no data returns 404; Airflow being unreachable returns 502. All SQL is parameterised.
+
+```powershell
+docker compose up -d --build api
+```
+
+```powershell
+curl.exe http://localhost:8000/recon/2026-11-01/summary
+```
+
+```powershell
+curl.exe "http://localhost:8000/mismatches?merchant=M00001&type=duplicate&limit=5"
+```
+
+```powershell
+docker compose exec api pytest -q /app/tests/test_api.py
+```
+
+`tests/test_api.py` (22 tests, pytest + FastAPI `TestClient`) runs against the real serving data: totals add up per status and match the database, filters return only matching rows, paging does not overlap, bad inputs give 422 and missing data 404, and the backfill endpoint calls Airflow correctly (Airflow is replaced by a fake there, so tests never start a pipeline run). An end-to-end check of the real path, `POST /pipeline/backfill` -> Airflow REST API -> DAG run -> `GET /pipeline/runs`, was also run by hand.
