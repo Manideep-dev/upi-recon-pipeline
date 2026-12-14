@@ -91,7 +91,7 @@ Real NPCI integration, real customer data, ML fraud detection (belongs to the se
 | D10 | Resume bullets and interview talking points |
 
 ## Current milestone
-D9: README: architecture diagram, results, tradeoffs. (Update this line at the start of each day.)
+D10: Resume bullets and interview talking points. (Update this line at the start of each day.)
 
 ## Metrics to record (for the README)
 - Row counts and end-to-end runtime

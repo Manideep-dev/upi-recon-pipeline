@@ -49,6 +49,7 @@ flowchart LR
 ```
 
 Details, components and a cloud mapping (AWS, Azure, Databricks): [docs/architecture.md](docs/architecture.md).
+Performance report: [docs/performance.md](docs/performance.md). Resume bullets and interview talking points: [docs/interview.md](docs/interview.md).
 
 1. **Generate**: a deterministic PySpark generator writes 1M ledger payments over 7 days, then the settlement and bank files with 7 injected fault types, plus a ground-truth label per payment.
 2. **Bronze**: each daily file is loaded as raw strings with lineage columns.
