@@ -285,3 +285,51 @@ docker compose exec airflow-scheduler python /opt/project/tests/check_recon.py
 | Recon run time (Spark job / incl. startup) | ~70-74 s / ~79 s |
 | Merchant summary run time (Spark job / incl. startup) | ~39 s / ~48 s |
 | Rerun fingerprint (`check_recon.py`) | identical (`-539121524837`), also after re-reconciling one day alone |
+
+## Orchestration and serving DB (D6)
+
+Three Airflow DAGs in `dags/` run the same scripts as the manual commands above:
+
+| DAG | Trigger | What it does |
+| --- | --- | --- |
+| `upi_recon_daily` | `@daily`, 2026-11-01 to 2026-11-07, catchup on | Reconciles one business date `{{ ds }}` per run, with the settlement and bank files of its T+1 cycle. Runs dates in order (`max_active_runs=1`). |
+| `upi_recon_backfill` | manual, Airflow REST API or `POST /pipeline/backfill` | Same chain for any range, parameterised by `start_date` and `end_date`. |
+| `generate_synthetic_data` | manual | Rewrites the landing files from `generator/config.yaml`. |
+
+The recon chain (`dags/recon_pipeline.py`) is:
+
+```
+start_run -> ingest ledger / settlement / bank -> silver ledger -> silver settlement, bank
+          -> quality_checks -> reconcile -> merchant_summary -> load_postgres -> finish_run
+```
+
+- **Idempotent and retry-safe**: every task replaces only its own dates (Delta `replaceWhere`, Postgres delete + insert), so Airflow retries (`retries=1`) and reruns never duplicate data.
+- **Quality gate** (`pipeline/silver/dq_gate.py`): stops the run before recon if any silver error or quarantine-gate check failed for the dates, or if a source has no data quality report at all. Warnings are printed but never fatal.
+- **Run log**: `start_run` and `finish_run` (always runs, `trigger_rule=all_done`) write each DAG run to the `pipeline_runs` table; `finish_run` fails the DAG run if any task failed.
+
+`pipeline/serving/load_postgres.py` loads gold into the Postgres `recon` database (schema in `pipeline/serving/schema.sql`): `recon_daily_summary` (status totals per date), `recon_exceptions` (only non-matched payments) and `merchant_daily_summary`. All 980k per-payment results stay in the lake; Postgres holds only what the API serves. The load deletes and re-inserts the requested dates in **one transaction** with Postgres `COPY`, so it is idempotent and the API never sees a half-loaded day.
+
+```powershell
+docker compose exec airflow-scheduler airflow dags trigger upi_recon_backfill --conf '{\"start_date\": \"2026-11-01\", \"end_date\": \"2026-11-07\"}'
+```
+
+```powershell
+docker compose exec airflow-scheduler airflow dags test upi_recon_daily 2026-11-03
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/serving/load_postgres.py --start-date 2026-11-01 --end-date 2026-11-07
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/tests/check_postgres.py
+```
+
+`check_postgres.py` compares Postgres with gold (status totals per date, exceptions, merchant summary, counts and amounts) and prints a fingerprint of the served exceptions. The daily DAG can be unpaused in the Airflow UI (http://localhost:8080) to process all seven dates in order.
+
+| Metric (1M ledger rows, laptop) | Value |
+| --- | --- |
+| Backfill DAG, 7 business dates, all 12 tasks (real scheduler) | 6 min 42 s |
+| Daily DAG, 1 business date | 5 min 29 s (mostly Spark start-up per task) |
+| Rows served in Postgres | 49 date-status totals, 32,209 exceptions, 3,500 merchant-days |
+| Postgres vs gold | identical counts and amounts; fingerprint unchanged after a daily rerun |
