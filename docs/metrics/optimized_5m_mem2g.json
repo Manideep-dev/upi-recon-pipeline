@@ -1,0 +1,32 @@
+{
+  "label": "optimized_5m_mem2g",
+  "rows": 5000000,
+  "start_date": "2026-11-01",
+  "end_date": "2026-11-07",
+  "spark_driver_memory": "2g",
+  "finished_at": "2026-12-14T14:23:55",
+  "total_seconds": 152.1,
+  "ok": false,
+  "steps": [
+    {
+      "step": "bronze_ledger",
+      "seconds": 27.0,
+      "ok": true
+    },
+    {
+      "step": "bronze_settlement",
+      "seconds": 26.9,
+      "ok": true
+    },
+    {
+      "step": "bronze_bank",
+      "seconds": 25.5,
+      "ok": true
+    },
+    {
+      "step": "silver_ledger",
+      "seconds": 72.6,
+      "ok": false
+    }
+  ]
+}

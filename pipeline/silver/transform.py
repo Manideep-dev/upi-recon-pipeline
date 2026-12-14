@@ -39,7 +39,7 @@ from datetime import date
 from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
 
-from pipeline.silver.rules import MAX_QUARANTINE_SHARE, SOURCES
+from pipeline.silver.rules import MAX_QUARANTINE_SHARE, REFERENCE_LOOKBACK_DAYS, SOURCES
 from pipeline.spark_session import get_spark, lake_path
 
 LINEAGE_COLS = ["_source_file", "_ingested_at"]
@@ -121,6 +121,12 @@ def referential_warnings(silver: DataFrame, source: str) -> DataFrame:
     except Exception as exc:  # AnalysisException when the table does not exist yet
         raise SystemExit("Silver ledger not found. Run --source ledger first.") from exc
 
+    # D8 partition pruning: read only the ledger dates these records can refer to,
+    # not the whole ledger. For a daily run that is ~8 days instead of the full history.
+    first, last = silver.agg(F.min(date_col), F.max(date_col)).first()
+    ledger = ledger.where(
+        F.col("business_date").between(F.date_sub(F.lit(first), REFERENCE_LOOKBACK_DAYS), F.lit(last))
+    )
     led = ledger.select("rrn", F.col("status").alias("_l_status"), F.col("merchant_id").alias("_l_merchant"))
     j = silver.join(led, "rrn", "left")
     if source == "settlement":
@@ -233,7 +239,11 @@ def run(spark, source: str, start: date, end: date) -> DataFrame:
     report = build_report(source, validated, conflicts, silver).cache()
 
     def save(df: DataFrame, path: str, partition_by: list, where: str) -> None:
-        df.write.format("delta").mode("overwrite").option("replaceWhere", where).partitionBy(*partition_by).save(path)
+        # D8: repartition by the partition column first, so each task writes ONE partition:
+        # one healthy file per date instead of up to 200 tiny ones, and one open Parquet
+        # writer per task instead of one per date (which ran out of heap at 5M rows).
+        (df.repartition(*partition_by).write.format("delta").mode("overwrite")
+         .option("replaceWhere", where).partitionBy(*partition_by).save(path))
 
     dates = f"{date_col} BETWEEN '{start}' AND '{end}'"
     save(silver, lake_path("silver", source), [date_col], dates)

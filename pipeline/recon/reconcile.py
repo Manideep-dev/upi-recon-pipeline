@@ -145,7 +145,8 @@ def run(spark, start: date, end: date) -> DataFrame:
     dates = f"business_date BETWEEN '{start}' AND '{end}'"
     for name, df in [("recon_results", results), ("recon_exceptions", results.where(F.col("status") != "matched"))]:
         (
-            df.write.format("delta").mode("overwrite")
+            df.repartition("business_date")  # D8: one file per date, one writer per task
+            .write.format("delta").mode("overwrite")
             .option("replaceWhere", dates)
             .partitionBy("business_date")
             .save(lake_path("gold", name))

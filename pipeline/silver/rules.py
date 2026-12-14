@@ -24,6 +24,11 @@ UPI_AMOUNT_MAX = 100000
 # pipeline, not flow into recon looking like thousands of "missing" payments.
 MAX_QUARANTINE_SHARE = 0.01
 
+# A settlement or bank record refers to a payment at most this many days older
+# than the record's own date (T+1 cycle plus late arrivals). The referential check
+# reads only those ledger dates instead of the whole ledger (D8: partition pruning).
+REFERENCE_LOOKBACK_DAYS = 7
+
 RRN_PATTERN = r"^\d{12}$"
 
 SOURCES = {

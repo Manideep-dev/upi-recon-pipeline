@@ -181,7 +181,7 @@ def main() -> None:
         "business_date", "rrn", "txn_id", "merchant_id", "amount",
         F.col("fault").alias("injected_fault"), "fault_source", "expected_status",
     )
-    labels.write.format("delta").mode("overwrite").partitionBy("business_date").save(lake_path(paths["ground_truth"]))
+    labels.repartition("business_date").write.format("delta").mode("overwrite").partitionBy("business_date").save(lake_path(paths["ground_truth"]))
 
     print(f"Wrote settlement, bank and labels in {time.time() - t0:.1f}s")
     labels_df = spark.read.format("delta").load(lake_path(paths["ground_truth"]))

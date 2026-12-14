@@ -91,7 +91,7 @@ Real NPCI integration, real customer data, ML fraud detection (belongs to the se
 | D10 | Resume bullets and interview talking points |
 
 ## Current milestone
-D7: FastAPI endpoints + tests. (Update this line at the start of each day.)
+D8: Performance pass at 5-10M rows (skew, broadcast join, partitioning) with before/after numbers. (Update this line at the start of each day.)
 
 ## Metrics to record (for the README)
 - Row counts and end-to-end runtime

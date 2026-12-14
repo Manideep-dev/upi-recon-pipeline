@@ -13,7 +13,11 @@ _PRIME = 1_000_000_007
 
 def load_config(path: str = CONFIG_PATH) -> dict:
     with open(path) as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    # Scale runs (D8) without editing the file: LEDGER_TOTAL_ROWS=5000000 overrides total_rows.
+    if os.environ.get("LEDGER_TOTAL_ROWS"):
+        cfg["ledger"]["total_rows"] = int(os.environ["LEDGER_TOTAL_ROWS"])
+    return cfg
 
 
 def uniform(seed: int, salt: str, key: str = "id") -> Column:

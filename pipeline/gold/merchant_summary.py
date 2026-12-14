@@ -60,7 +60,8 @@ def run(spark, start: date, end: date) -> DataFrame:
         raise SystemExit(f"No recon results for {start}..{end}. Run reconcile.py first.")
     summary = build_summary(results, statuses).cache()
     (
-        summary.write.format("delta").mode("overwrite")
+        summary.repartition("business_date")  # D8: one file per date, one writer per task
+        .write.format("delta").mode("overwrite")
         .option("replaceWhere", f"business_date BETWEEN '{start}' AND '{end}'")
         .partitionBy("business_date")
         .save(lake_path("gold", "merchant_daily_summary"))

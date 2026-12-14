@@ -64,7 +64,9 @@ def ingest(spark, source: str, start: date, end: date) -> int:
 
     # Overwrite ONLY the partitions for these dates; other dates in the table are untouched.
     (
-        bronze.write.format("delta")
+        # D8: one task per date -> one file per date, one open Parquet writer per task.
+        bronze.repartition(date_col)
+        .write.format("delta")
         .mode("overwrite")
         .option("replaceWhere", f"{date_col} BETWEEN '{start}' AND '{end}'")
         .partitionBy(date_col)

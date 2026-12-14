@@ -366,3 +366,31 @@ docker compose exec api pytest -q /app/tests/test_api.py
 ```
 
 `tests/test_api.py` (22 tests, pytest + FastAPI `TestClient`) runs against the real serving data: totals add up per status and match the database, filters return only matching rows, paging does not overlap, bad inputs give 422 and missing data 404, and the backfill endpoint calls Airflow correctly (Airflow is replaced by a fake there, so tests never start a pipeline run). An end-to-end check of the real path, `POST /pipeline/backfill` -> Airflow REST API -> DAG run -> `GET /pipeline/runs`, was also run by hand.
+
+## Performance at 5M-10M rows (D8)
+
+Full report: [docs/performance.md](docs/performance.md). Raw timings: `docs/metrics/*.json`.
+
+| Finding | Before | After |
+| --- | --- | --- |
+| Original code at 5M rows, 2 GB driver | fails: `OutOfMemoryError` in silver | - |
+| Files per silver / gold table (5M) | 1,291 - 1,800 files of 0.01 - 0.16 MB | 7 - 9 files (one per date) |
+| Pipeline bronze to Postgres, 5M rows, 6 GB | 519.5 s | 431.3 s (**-17%**) |
+| Recon / Postgres load (5M) | 61.9 s / 52.0 s | 44.3 s (-28%) / 25.6 s (-51%) |
+| 10M rows (9.8M payments) | - | 671.2 s, recon 100% accurate |
+
+- **Partitioning**: every partitioned Delta write now does `repartition(<date column>)` first, so each task writes one date: one file per date instead of up to 200, one open Parquet writer per task.
+- **Partition pruning**: silver's reference check reads only the ledger dates a record can refer to, not the whole ledger.
+- **Broadcast join**: measured from physical plans. Spark already broadcasts one day of payments in a daily run and correctly uses sort-merge joins for a 7-day backfill; forcing a bigger threshold changed nothing, so no hint was added.
+- **Skew**: the top merchant has 12.6% of payments (35x the median partition if rows were shuffled by merchant), but all joins are on `rrn` (partitions 1.01x even) and the merchant summary uses map-side partial aggregation (~49k rows shuffled instead of 4.9M), so no salting is needed.
+- **Memory**: 5M+ rows need `SPARK_DRIVER_MEMORY=6g` on 16 cores; 2 GB is enough for the default 1M.
+
+Run the pipeline end to end and record timings (scale with `LEDGER_TOTAL_ROWS`, no config edit):
+
+```powershell
+docker compose exec -e LEDGER_TOTAL_ROWS=5000000 -e SPARK_DRIVER_MEMORY=6g airflow-scheduler python /opt/project/pipeline/run_all.py --start-date 2026-11-01 --end-date 2026-11-07 --generate --label my_5m_run
+```
+
+```powershell
+docker compose exec airflow-scheduler python /opt/project/pipeline/analyze_skew.py
+```

@@ -1,0 +1,72 @@
+{
+  "label": "optimized_5m_mem6g",
+  "rows": 5000000,
+  "start_date": "2026-11-01",
+  "end_date": "2026-11-07",
+  "spark_driver_memory": "6g",
+  "finished_at": "2026-12-14T14:21:20",
+  "total_seconds": 497.8,
+  "ok": true,
+  "steps": [
+    {
+      "step": "generate_ledger",
+      "seconds": 20.0,
+      "ok": true
+    },
+    {
+      "step": "generate_downstream",
+      "seconds": 46.5,
+      "ok": true
+    },
+    {
+      "step": "bronze_ledger",
+      "seconds": 28.9,
+      "ok": true
+    },
+    {
+      "step": "bronze_settlement",
+      "seconds": 26.0,
+      "ok": true
+    },
+    {
+      "step": "bronze_bank",
+      "seconds": 25.9,
+      "ok": true
+    },
+    {
+      "step": "silver_ledger",
+      "seconds": 83.7,
+      "ok": true
+    },
+    {
+      "step": "silver_settlement",
+      "seconds": 77.7,
+      "ok": true
+    },
+    {
+      "step": "silver_bank",
+      "seconds": 78.2,
+      "ok": true
+    },
+    {
+      "step": "quality_gate",
+      "seconds": 16.9,
+      "ok": true
+    },
+    {
+      "step": "reconcile",
+      "seconds": 44.3,
+      "ok": true
+    },
+    {
+      "step": "merchant_summary",
+      "seconds": 24.0,
+      "ok": true
+    },
+    {
+      "step": "load_postgres",
+      "seconds": 25.6,
+      "ok": true
+    }
+  ]
+}
