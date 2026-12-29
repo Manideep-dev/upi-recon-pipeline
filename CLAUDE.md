@@ -55,6 +55,7 @@ generator/   synthetic data generation
 pipeline/    PySpark: bronze, silver, gold, recon
 dags/        Airflow DAGs
 api/         FastAPI service
+streaming/   second project: Kafka + Spark Structured Streaming
 tests/
 docs/        architecture diagram, metrics
 ```
@@ -90,8 +91,22 @@ Real NPCI integration, real customer data, ML fraud detection (belongs to the se
 | D9 | README: architecture diagram, results, tradeoffs |
 | D10 | Resume bullets and interview talking points |
 
+## Second project: streaming (approved 2026-12-29)
+This repo holds two projects: the batch pipeline above, and a streaming version beside it in `streaming/`.
+Batch stays the final result and never depends on streaming. Full design: `docs/streaming-plan.md`.
+Everything must be free: local Docker and open-source tools only, no paid services, cloud accounts or trials.
+
+| Step | Task |
+| --- | --- |
+| S1 | Kafka, Spark connector, replayer (landing files to events) |
+| S2 | Streaming bronze and silver, equal to batch silver |
+| S3 | Live recon with deadlines and provisional/final results, equal to batch |
+| S4 | Postgres upserts and `/live` API endpoints |
+| S5 | Failure tests and Airflow parity check against batch |
+| S6 | Latency and throughput numbers, compaction, streaming README |
+
 ## Current milestone
-D10: Resume bullets and interview talking points. (Update this line at the start of each day.)
+S2-S3 (streaming): bronze, silver and live recon, checked against batch. (Update this line at the start of each day.)
 
 ## Metrics to record (for the README)
 - Row counts and end-to-end runtime

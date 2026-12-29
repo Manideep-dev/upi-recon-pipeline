@@ -1,0 +1,27 @@
+# Streaming project settings.
+
+topics:
+  ledger: upi.ledger
+  settlement: upi.settlement
+  bank: upi.bank
+  clock: upi.clock          # carries the simulated time
+
+replay:
+  start_date: "2026-11-01"  # business dates of the payments to replay
+  end_date: "2026-11-07"
+  sample_percent: 10        # share of payments replayed (picked by a hash of the rrn, so always the same ones)
+  seconds_per_day: 60       # one simulated day takes this many real seconds
+  slice_minutes: 60         # simulated minutes sent together, followed by one clock event
+  # Settlement and bank files only have a date, so each record gets a repeatable time
+  # inside these hours of its date. Bank credits come after settlement, as in real life.
+  hours:
+    settlement_sale: [6, 11]
+    settlement_reversal: [11, 12]
+    bank: [13, 20]
+
+stream:
+  max_events_per_batch: 50000  # upper limit, so a large backlog is worked off in pieces
+  shuffle_partitions: 8
+
+recon:
+  grace_minutes: 60         # simulated minutes to wait after the cutoff date before "missing" is final

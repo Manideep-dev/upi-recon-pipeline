@@ -71,9 +71,22 @@ def payments_in_scope(spark, start: date, end: date) -> DataFrame:
 
 # --------------------------------------------------------------- 2. evidence
 def build_evidence(spark, payments: DataFrame, rules: dict, start: date, end: date) -> DataFrame:
-    """One row per payment with counts and flags from settlement and bank, up to the cutoff."""
+    """Read the silver settlement and bank dates we need, then work out the evidence."""
+    last_cutoff = end + timedelta(days=rules["settlement_lag_days"])
+
+    def silver(source: str, date_col: str) -> DataFrame:
+        df = spark.read.format("delta").load(lake_path("silver", source))
+        return df.where(F.col(date_col).between(F.lit(start), F.lit(last_cutoff)))  # read only the files we need
+
+    return evidence_from_records(payments, silver("settlement", "settlement_date"), silver("bank", "value_date"), rules)
+
+
+def evidence_from_records(payments: DataFrame, settlement: DataFrame, bank: DataFrame, rules: dict) -> DataFrame:
+    """One row per payment with counts and flags from settlement and bank, up to the cutoff.
+
+    Works on any DataFrames with the silver columns, so the streaming project uses it too.
+    """
     lag, tol = rules["settlement_lag_days"], rules["amount_tolerance_inr"]
-    last_cutoff = end + timedelta(days=lag)
     keys = payments.select("rrn", "business_date", "ledger_amount")
     cutoff = F.date_add("business_date", lag)  # the last day a record still counts for this payment
 
@@ -82,9 +95,7 @@ def build_evidence(spark, payments: DataFrame, rules: dict, start: date, end: da
 
     # --- Settlement report: what the network says ---
     settlement = (
-        spark.read.format("delta").load(lake_path("silver", "settlement"))
-        .where(F.col("settlement_date").between(F.lit(start), F.lit(last_cutoff)))  # read only the files we need
-        .join(keys, "rrn")                                   # keep lines of payments in scope
+        settlement.join(keys, "rrn")                         # keep lines of payments in scope
         .where(F.col("settlement_date") <= cutoff)           # ignore lines after this payment's cutoff
     )
     is_sale, is_reversal = F.col("txn_type") == "SALE", F.col("txn_type") == "REVERSAL"
@@ -101,12 +112,7 @@ def build_evidence(spark, payments: DataFrame, rules: dict, start: date, end: da
     )
 
     # --- Bank statement: what actually reached the merchant ---
-    bank = (
-        spark.read.format("delta").load(lake_path("silver", "bank"))
-        .where(F.col("value_date").between(F.lit(start), F.lit(last_cutoff)))
-        .join(keys, "rrn")
-        .where(F.col("value_date") <= cutoff)
-    )
+    bank = bank.join(keys, "rrn").where(F.col("value_date") <= cutoff)
     bank_ev = bank.groupBy("rrn").agg(
         F.count("*").alias("bank_credits"),
         F.max(differs("amount")).alias("bank_amount_off"),
