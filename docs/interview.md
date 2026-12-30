@@ -105,3 +105,46 @@ settlement accounts instead of the synthetic account-to-merchant mapping.
 | Files per table | ~1,400-1,800 before, 7-9 after |
 | Skew | top merchant 12.6% of payments; rrn partitions 1.01x even |
 | Tests and checks | 22 API tests, rule unit checks, 8 data checks, all passing |
+
+# Streaming project
+
+Numbers come from `docs/metrics/stream_*.json` and the checks in `streaming/README.md`. All data is synthetic and the
+events are replayed from files, so say "simulated live events", not "production traffic".
+
+## Resume bullets
+
+- Extended the batch reconciliation with a **live view on Kafka and Spark Structured Streaming** that shares the batch
+  rules; final results for 98,297 payments were **identical to batch**, with a median latency of 16 s from Kafka to Postgres.
+- Made the stream **crash-safe with idempotent writes** (Delta transaction ids, `MERGE`, Postgres upserts): after three
+  hard kills under late, repeated and out-of-order events, no event was lost or stored twice.
+
+## Questions you should expect, and your answers
+
+**Why both batch and streaming?** They answer different questions. Streaming shows a duplicate or a wrong amount on the
+same day. Batch works on complete files and gives the final numbers. A parity check proves that they agree.
+
+**How do you detect that something is missing in a stream?** No event says "the credit did not arrive", so every payment
+has a deadline: the end of its cutoff date plus a grace period. Until then a missing record is `pending` and
+`is_final` is false. When the clock passes the deadline, the full decision table applies.
+
+**What happens to a record that is delivered after the deadline?** If it is dated within the cutoff, the payment is
+worked out again and `revision` goes up by one. If it is dated after the cutoff, it does not count, as in batch.
+
+**Is it exactly-once?** No, and I would not claim it. A micro-batch can run twice, so it is at-least-once processing with
+idempotent writes. The effect is that repeating a micro-batch changes nothing.
+
+**What was the hardest bug?** The clock first had its own Kafka topic. With a large backlog, Spark read the clock ahead of
+the payments and closed 15,921 of them too early (they were corrected later). Kafka keeps order only inside a partition,
+so I now send a clock tick into every partition and use the slowest one. Flink watermarks work the same way.
+
+**What if the job dies between Delta and Postgres?** The repeated micro-batch finds nothing left to change in Delta, so
+"copy what I just changed" would skip those rows for ever. Each Delta row stores the id of the micro-batch that changed
+it, and Postgres is filled from that id. A test crashes the job at exactly this point.
+
+**Why not a stream-stream join?** Three-way outer joins with duplicates, late data and corrections need a lot of state and
+are hard to explain. Recomputing the touched payments from silver reuses the batch logic and is safe to repeat. The price
+is a fixed cost of several seconds per micro-batch.
+
+**What limits the latency?** Each micro-batch takes about 10 s even when it is small, mostly many small Delta reads and
+writes on object storage. If a few seconds were required, I would keep the state in the stream (Flink, or Spark's state
+store) and write to Delta less often.

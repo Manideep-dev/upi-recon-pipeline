@@ -1,0 +1,29 @@
+{
+  "label": "stream_backlog_before",
+  "finished_at": "2026-12-30T14:06:41",
+  "events": 297249,
+  "micro_batches_with_events": 6,
+  "micro_batch_seconds": {
+    "median": 18.2,
+    "max": 31.3
+  },
+  "latency_seconds": {
+    "p50": 79.8,
+    "p95": 132.3,
+    "max": 132.6
+  },
+  "events_per_second_processing": 2760,
+  "results_revised_after_deadline": 0,
+  "visible_earlier_than_batch_simulated_hours_median": {
+    "amount_mismatch": 24.0,
+    "duplicate": 24.0,
+    "reversed_or_refunded": 24.0
+  },
+  "files": {
+    "bronze/ledger": 12,
+    "silver/ledger": 12,
+    "silver/settlement": 14,
+    "silver/bank": 14,
+    "gold/recon_live": 7
+  }
+}

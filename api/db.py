@@ -19,3 +19,7 @@ def fetch_all(sql: str, params: tuple = ()) -> list:
 def fetch_one(sql: str, params: tuple = ()):
     rows = fetch_all(sql, params)
     return rows[0] if rows else None
+
+
+def table_exists(name: str) -> bool:
+    return fetch_one("SELECT to_regclass(%s) IS NOT NULL AS ok", (name,))["ok"]

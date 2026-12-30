@@ -7,7 +7,13 @@
     GET  /pipeline/runs?limit=            recent Airflow DAG runs
     POST /pipeline/backfill               trigger the Airflow backfill DAG for a date range
 
-All reads are parameterised SQL on the tables load_postgres.py fills.
+    Streaming project (streaming/), live and possibly still changing:
+    GET  /live/recon/{date}/summary       counts per status, provisional and final
+    GET  /live/payments/{rrn}             current status of one payment
+    GET  /live/health                     how fresh the live results are
+
+All reads are parameterised SQL on the tables load_postgres.py (batch) and
+streaming/serving.py (live) fill.
 Interactive docs: http://localhost:8000/docs
 
 Run (inside Docker Compose):
@@ -19,10 +25,10 @@ from typing import List, Optional
 from fastapi import FastAPI, HTTPException, Path, Query
 
 from api import airflow_client
-from api.db import fetch_all, fetch_one
+from api.db import fetch_all, fetch_one, table_exists
 from api.models import (
     BackfillRequest, BackfillResponse, ExceptionType, MerchantSettlement, Mismatch, MismatchPage,
-    PipelineRun, ReconStatus, ReconSummary, StatusTotal,
+    LiveHealth, LivePayment, LiveStatusTotal, LiveSummary, PipelineRun, ReconStatus, ReconSummary, StatusTotal,
 )
 
 app = FastAPI(
@@ -124,4 +130,55 @@ def backfill(req: BackfillRequest) -> BackfillResponse:
         state=run.get("state", "queued"),
         start_date=req.start_date,
         end_date=req.end_date,
+    )
+
+
+# ------------------------------------------------ streaming project (/live)
+def require_live_tables() -> None:
+    """The API also runs without the streaming project; then these tables do not exist."""
+    if not table_exists("stream_recon_live"):
+        raise HTTPException(503, "No live results: the streaming job has not been started (see streaming/README.md)")
+
+
+@app.get("/live/recon/{business_date}/summary", response_model=LiveSummary)
+def live_summary(business_date: date) -> LiveSummary:
+    require_live_tables()
+    rows = fetch_all(
+        """SELECT status, count(*) FILTER (WHERE NOT is_final) AS provisional,
+                  count(*) FILTER (WHERE is_final) AS final, sum(ledger_amount) AS amount
+           FROM stream_recon_live WHERE business_date = %s GROUP BY status ORDER BY count(*) DESC""",
+        (business_date,),
+    )
+    if not rows:
+        raise HTTPException(404, f"No live results for {business_date}")
+    final = sum(r["final"] for r in rows)
+    return LiveSummary(
+        business_date=business_date,
+        total_payments=final + sum(r["provisional"] for r in rows),
+        final_payments=final,
+        by_status=[LiveStatusTotal(**r) for r in rows],
+    )
+
+
+@app.get("/live/payments/{rrn}", response_model=LivePayment)
+def live_payment(rrn: str = Path(..., pattern=r"^\d{12}$", description="12-digit rrn")) -> LivePayment:
+    require_live_tables()
+    row = fetch_one("SELECT * FROM stream_recon_live WHERE rrn = %s", (rrn,))
+    if row is None:
+        raise HTTPException(404, f"No live result for rrn {rrn}")
+    return LivePayment(**row)
+
+
+@app.get("/live/health", response_model=LiveHealth)
+def live_health() -> LiveHealth:
+    require_live_tables()
+    last = fetch_one(
+        """SELECT batch_id, committed_at, extract(epoch FROM now() - committed_at) AS age, sim_time
+           FROM stream_batches ORDER BY batch_id DESC LIMIT 1"""
+    ) or {}
+    counts = fetch_one("SELECT count(*) AS n, count(*) FILTER (WHERE NOT is_final) AS open FROM stream_recon_live")
+    return LiveHealth(
+        last_batch_id=last.get("batch_id"), last_commit_at=last.get("committed_at"),
+        seconds_since_last_commit=last.get("age"), simulated_time=last.get("sim_time"),
+        payments=counts["n"], not_final=counts["open"],
     )

@@ -1,8 +1,8 @@
-# Streaming project plan (approved 2026-12-29)
+# Streaming project design (approved 2026-12-29, S1-S6 built)
 
 This repo will hold two projects on the same UPI reconciliation problem:
 
-| | Batch (done, D0-D10) | Streaming (this plan, S1-S6) |
+| | Batch (D0-D10) | Streaming (S1-S6) |
 | --- | --- | --- |
 | Question it answers | "What is the final result for this business date?" | "What do we know about this payment right now?" |
 | Input | Daily files in `landing/` | Kafka events replayed from those same files |
@@ -26,7 +26,7 @@ landing files (already generated)
       |
    replayer            sends rows as events, in simulated time
       |
-   Kafka               topics: ledger, settlement, bank, clock
+   Kafka               topics: ledger, settlement, bank (clock ticks travel inside them)
       |
    one Spark Structured Streaming query, per micro-batch:
       1. append raw events             -> streaming/bronze
@@ -47,8 +47,13 @@ Settlement and bank rows only have a date, so the replayer gives each a repeatab
 (hash-based, like the generator). For development it replays a fixed sample of RRNs.
 
 **Simulated clock.** Waiting for T+1 in real time would take days, so one business day is squeezed into a
-few minutes (configurable). After each slice of events the replayer sends the simulated time to the `clock` topic.
-In production this would be the real clock.
+few minutes (configurable). After each slice of events the replayer sends a clock tick into **every partition** of
+every topic, meaning "everything up to this time is in front of me". The job's time is the *slowest* partition's
+latest tick. Flink watermarks work the same way.
+
+The first version used a separate clock topic. With a large backlog the clock was read ahead of the payments, and
+15,921 payments were closed too early and corrected afterwards. Kafka only keeps order inside a partition, so the
+time signal has to travel in the same partitions as the data.
 
 **Recompute, do not count.** For each micro-batch, take the RRNs present in it, read all their silver records,
 and rebuild their evidence with the same logic as batch. Adding to running counters would double count when Spark
@@ -72,6 +77,10 @@ The tradeoff is that layers cannot scale or restart separately.
 
 **Retries.** `foreachBatch` can run a micro-batch twice, so each write must tolerate it: bronze uses Delta's
 `txnAppId`/`txnVersion`, silver and gold use `MERGE` on the key, and Postgres uses `ON CONFLICT DO UPDATE`.
+The rows for Postgres are found by the `_batch_id` stored in Delta, not by "what did I just change": if the job dies
+between Delta and Postgres, the repeated micro-batch changes nothing in Delta but still finds the rows to copy.
+
+**Parallel sources.** Bronze and silver of the three sources do not depend on each other, so they run at the same time.
 
 **Quality gate.** Batch can stop a bad day; a stream cannot wait for the day to end. Bad rows are quarantined
 as they arrive and the quarantine rate is reported. The batch gate stays the final word.
@@ -105,10 +114,10 @@ fingerprints before and after.
 
 If time is short, drop the parity DAG first (the check still runs by hand), then the `/live` endpoints.
 
-### Proposed endpoints (S4)
+### Endpoints (S4)
 - `GET /live/recon/{date}/summary` - counts per status, split into provisional and final
 - `GET /live/payments/{rrn}` - current status, evidence, `is_final`, `revision`
-- `GET /live/health` - last micro-batch time and how far behind the simulated clock it is
+- `GET /live/health` - last micro-batch, seconds since its commit, simulated time reached
 
 ## Metrics to record
 - Latency: from Kafka timestamp to Postgres commit, p50 and p95, in real seconds

@@ -1,0 +1,29 @@
+{
+  "label": "stream_live",
+  "finished_at": "2026-12-30T14:22:47",
+  "events": 297249,
+  "micro_batches_with_events": 58,
+  "micro_batch_seconds": {
+    "median": 9.7,
+    "max": 14.1
+  },
+  "latency_seconds": {
+    "p50": 16.1,
+    "p95": 22.1,
+    "max": 27.9
+  },
+  "events_per_second_processing": 547,
+  "results_revised_after_deadline": 0,
+  "visible_earlier_than_batch_simulated_hours_median": {
+    "amount_mismatch": 9.0,
+    "duplicate": 13.0,
+    "reversed_or_refunded": 9.0
+  },
+  "files": {
+    "bronze/ledger": 8,
+    "silver/ledger": 8,
+    "silver/settlement": 15,
+    "silver/bank": 15,
+    "gold/recon_live": 7
+  }
+}

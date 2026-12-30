@@ -45,6 +45,7 @@ The generator is configurable by row count (start at 1M, scale to 5-10M later). 
 - `GET /settlements/{merchant}/{date}`
 - `GET /pipeline/runs`
 - `POST /pipeline/backfill` (triggers the Airflow backfill DAG; first thing to drop if time is short)
+- Streaming: `GET /live/recon/{date}/summary`, `GET /live/payments/{rrn}`, `GET /live/health`
 
 ## Repo layout
 ```
@@ -106,7 +107,7 @@ Everything must be free: local Docker and open-source tools only, no paid servic
 | S6 | Latency and throughput numbers, compaction, streaming README |
 
 ## Current milestone
-S2-S3 (streaming): bronze, silver and live recon, checked against batch. (Update this line at the start of each day.)
+S6 (streaming) done: all streaming milestones S1-S6 are built. (Update this line at the start of each day.)
 
 ## Metrics to record (for the README)
 - Row counts and end-to-end runtime

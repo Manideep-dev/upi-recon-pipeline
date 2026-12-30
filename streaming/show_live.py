@@ -10,6 +10,7 @@ from pyspark.sql import functions as F
 
 from pipeline.spark_session import get_spark
 from streaming.bronze import simulated_now
+from streaming.common import load_config
 from streaming.tables import ROOT
 
 
@@ -19,7 +20,7 @@ def main() -> None:
     args = parser.parse_args()
     spark = get_spark("show-live")
     live = spark.read.format("delta").load(f"{ROOT}/gold/recon_live")
-    print(f"Clock received: {simulated_now(spark)} (results can be one micro-batch behind)")
+    print(f"Clock received: {simulated_now(spark, load_config())} (results can be one micro-batch behind)")
     if args.rrn:
         live.where(F.col("rrn") == args.rrn).show(vertical=True, truncate=False)
     else:

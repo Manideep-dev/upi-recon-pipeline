@@ -10,7 +10,7 @@ from pipeline.silver.rules import SOURCES
 from streaming.tables import ROOT
 
 
-def parse(events: DataFrame, source: str) -> DataFrame:
+def parse(events: DataFrame, source: str, batch_id: int) -> DataFrame:
     """Kafka rows of one topic -> the columns batch bronze has, so the batch silver rules work on them."""
     spec = SOURCES[source]
     date_col = spec["date_col"]
@@ -24,6 +24,7 @@ def parse(events: DataFrame, source: str) -> DataFrame:
         F.concat_ws("/", F.lit("kafka"), "topic", "partition", "offset").alias("_source_file"),
         F.col("timestamp").alias("_ingested_at"),
         F.col("value").alias("_raw_value"),  # kept, so a broken event can be inspected and replayed
+        F.lit(batch_id).cast("long").alias("_batch_id"),  # links the event to its commit time (latency)
     )
 
 
@@ -40,9 +41,16 @@ def append(df: DataFrame, name: str, query_id: str, batch_id: int, root: str = R
 
 
 def parse_clock(events: DataFrame) -> DataFrame:
-    return events.select(F.get_json_object("value", "$.sim_time").alias("sim_time"))
+    return events.select("topic", "partition", F.get_json_object("value", "$.sim_time").alias("sim_time"))
 
 
-def simulated_now(spark, root: str = ROOT):
-    """The latest clock tick as text, or None. max(), so an old tick can never turn time back."""
-    return spark.read.format("delta").load(f"{root}/bronze/clock").agg(F.max("sim_time")).first()[0]
+def simulated_now(spark, cfg: dict, root: str = ROOT):
+    """The time that EVERY Kafka partition has reached, as text; None until all of them have a tick.
+
+    Per partition the latest tick counts (max), so an old tick can never turn time back.
+    Over the partitions the slowest one counts (min): a payment may still be waiting there.
+    """
+    per_partition = spark.read.format("delta").load(f"{root}/bronze/clock").groupBy("topic", "partition").agg(
+        F.max("sim_time").alias("reached"))
+    slowest, n = per_partition.agg(F.min("reached"), F.count("*")).first()
+    return slowest if n == len(cfg["topics"]) * cfg["partitions"] else None

@@ -37,7 +37,7 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
-    # --if-not-exists makes this safe to rerun. The clock has one partition so its order is fixed.
+    # --if-not-exists makes this safe to rerun.
     entrypoint:
       - /bin/sh
       - -ec
@@ -46,7 +46,6 @@ services:
         $$create --topic upi.ledger --partitions 4
         $$create --topic upi.settlement --partitions 4
         $$create --topic upi.bank --partitions 4
-        $$create --topic upi.clock --partitions 1
 
   stream:
     build:
@@ -75,6 +74,11 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
+
+  # Adds the streaming code to Airflow, for the parity DAG (dags/stream_parity.py). The batch DAGs are unaffected.
+  airflow-scheduler:
+    volumes:
+      - ./streaming:/opt/project/streaming
 
 volumes:
   kafka-data:

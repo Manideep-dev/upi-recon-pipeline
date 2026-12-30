@@ -11,6 +11,8 @@ the new one. So a copy that arrives an hour later is still removed, and a second
 different version of a record still sends both versions to quarantine.
 (Like a daily batch run, this looks for copies within one date.)
 """
+from collections import namedtuple
+
 from delta.tables import DeltaTable
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -18,6 +20,12 @@ from pyspark.sql import functions as F
 from pipeline.silver.rules import SOURCES
 from pipeline.silver.transform import to_silver, validate
 from streaming.tables import ROOT, create_if_missing, sync_keys
+
+# What one micro-batch changed in one source, for the recon step:
+#   rrns          payments whose records may have changed
+#   first, last   dates of those records
+#   removed       rrns whose ledger record was withdrawn (two conflicting versions)
+Change = namedtuple("Change", "rrns first last removed")
 
 
 def check(bronze: DataFrame, source: str) -> DataFrame:
@@ -40,7 +48,7 @@ def quarantine(spark, bad: DataFrame, path: str, date_col: str) -> None:
 def update(spark, new_events: DataFrame, source: str, root: str = ROOT):
     """Bring silver up to date with this micro-batch (parsed bronze rows).
 
-    Returns (rrns whose silver rows may have changed, first date, last date), or None.
+    Returns a Change, or None if there was no usable event.
     """
     spec = SOURCES[source]
     date_col, keys = spec["date_col"], [*spec["key"], spec["date_col"]]
@@ -68,6 +76,9 @@ def update(spark, new_events: DataFrame, source: str, root: str = ROOT):
     conflicts = conflicts.cache()
 
     sync_keys(spark, path, touched, rows, keys, date_col, (first, last), update_when="t._copies <> s._copies")
+    removed = []
     if not conflicts.isEmpty():
         quarantine(spark, conflicts, quarantine_path, date_col)
-    return history.select("rrn").distinct(), first, last
+        if source == "ledger":
+            removed = [r.rrn for r in conflicts.select("rrn").distinct().collect()]
+    return Change(history.select("rrn").distinct(), first, last, removed)

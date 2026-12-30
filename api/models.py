@@ -93,6 +93,50 @@ class PipelineRun(BaseModel):
     details: Optional[str]
 
 
+# ------------------------------------------------ streaming project (/live)
+class LiveStatusTotal(BaseModel):
+    status: ReconStatus
+    provisional: int = Field(description="Deadline not passed yet: may still change")
+    final: int
+    amount: Decimal
+
+
+class LiveSummary(BaseModel):
+    business_date: date
+    total_payments: int
+    final_payments: int
+    by_status: List[LiveStatusTotal]
+
+
+class LivePayment(BaseModel):
+    rrn: str
+    business_date: date
+    txn_id: str
+    merchant_id: str
+    ledger_amount: Decimal
+    status: ReconStatus
+    reason: Optional[str]
+    is_final: bool
+    revision: int = Field(description="How often the final result changed because a record was delivered late")
+    status_since: Optional[datetime] = Field(description="Simulated time (IST) at which this status first showed")
+    cutoff_date: date
+    settled_sale_rows: int
+    pending_sale_rows: int
+    reversal_rows: int
+    bank_credits: int
+    settlement_net_amount: Decimal
+    bank_credited_amount: Decimal
+
+
+class LiveHealth(BaseModel):
+    last_batch_id: Optional[int]
+    last_commit_at: Optional[datetime]
+    seconds_since_last_commit: Optional[float] = Field(description="Real seconds. Grows when the job is stopped or idle")
+    simulated_time: Optional[datetime]
+    payments: int
+    not_final: int
+
+
 class BackfillRequest(BaseModel):
     start_date: date
     end_date: date

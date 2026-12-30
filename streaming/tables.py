@@ -18,6 +18,18 @@ def create_if_missing(spark, path: str, like: DataFrame, partition_col: str) -> 
         like.limit(0).write.format("delta").partitionBy(partition_col).save(path)
 
 
+def optimize(spark, root: str = ROOT) -> None:
+    """Merge the many small files that micro-batches leave behind into larger ones.
+
+    Called by the streaming job between two micro-batches, so it never competes with its own MERGE.
+    """
+    names = [f"bronze/{s}" for s in ("ledger", "settlement", "bank", "clock")]
+    names += [f"silver/{s}" for s in ("ledger", "settlement", "bank")] + ["gold/recon_live"]
+    for name in names:
+        if table_exists(spark, f"{root}/{name}"):
+            DeltaTable.forPath(spark, f"{root}/{name}").optimize().executeCompaction()
+
+
 def sync_keys(spark, path: str, touched: DataFrame, new_rows: DataFrame, keys: list, partition_col: str,
               date_range: tuple, update_when: str, update_set: dict = None) -> None:
     """Make the table hold exactly `new_rows` for the `touched` keys. Other keys are not looked at.

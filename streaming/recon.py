@@ -44,18 +44,18 @@ def add_deadline(results: DataFrame, sim_now, grace_minutes: int) -> DataFrame:
     )
 
 
-def update(spark, changes: list, sim_now, rules: dict, grace_minutes: int, root: str = ROOT) -> int:
+def update(spark, changes: list, sim_now, rules: dict, grace_minutes: int, batch_id: int, root: str = ROOT) -> int:
     """Recompute the payments in `changes` and those whose deadline has just passed.
 
-    changes: one (rrns, first record date, last record date) per source, from silver.update().
+    changes: one Change per source, from silver.update().
     Returns the number of payments that closed on their deadline.
     """
     lag, live_path = timedelta(days=rules["settlement_lag_days"]), f"{root}/gold/recon_live"
 
     # 1. Which payments? Those with new records. A record dated V can only matter to a payment of
     #    V - lag .. V (later records are past the cutoff), so other dates need not be read.
-    rrns = [c[0] for c in changes]
-    dates = [d for _, first, last in changes for d in (first - lag, last)]
+    rrns = [c.rrns for c in changes]
+    dates = [d for c in changes for d in (c.first - lag, c.last)]
     #    Plus payments that are not final yet but have reached their deadline. No event announces these.
     n_due = 0
     if table_exists(spark, live_path):
@@ -87,7 +87,8 @@ def update(spark, changes: list, sim_now, rules: dict, grace_minutes: int, root:
         "business_date", "rrn", "txn_id", "merchant_id", "ledger_amount", "status", "reason", "is_final",
         *COUNT_COLS, *FLAG_COLS, *AMOUNT_COLS, "cutoff_date",
         F.lit(0).alias("revision"),
-        F.lit(sim_now).cast("string").alias("updated_sim_time"),
+        F.lit(sim_now).cast("string").alias("status_since"),  # simulated time this status first showed
+        F.lit(batch_id).cast("long").alias("_batch_id"),       # last micro-batch that changed the row
         F.current_timestamp().alias("_updated_at"),
     )
 
@@ -96,6 +97,9 @@ def update(spark, changes: list, sim_now, rules: dict, grace_minutes: int, root:
     sync_keys(
         spark, live_path, touched, results, ["rrn"], "business_date", (start, end),
         update_when=f"{changed} OR t.is_final <> s.is_final",
-        update_set={"revision": f"t.revision + CASE WHEN t.is_final AND {changed} THEN 1 ELSE 0 END"},
+        update_set={
+            "revision": f"t.revision + CASE WHEN t.is_final AND {changed} THEN 1 ELSE 0 END",
+            "status_since": "CASE WHEN t.status = s.status THEN t.status_since ELSE s.status_since END",
+        },
     )
     return n_due

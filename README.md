@@ -1,10 +1,10 @@
 # upi-recon-pipeline
 
-A daily batch pipeline that reconciles UPI payments across three sources (the platform ledger, the NPCI/acquirer settlement report and the merchant's bank statement credits), gives every payment exactly one reconciliation status, and serves merchant settlement reports through a FastAPI layer.
+A daily batch pipeline, with a [live streaming view](#second-project-live-streaming-view) beside it, that reconciles UPI payments across three sources (the platform ledger, the NPCI/acquirer settlement report and the merchant's bank statement credits), gives every payment exactly one reconciliation status, and serves merchant settlement reports through a FastAPI layer.
 
 > All data is synthetic. File formats are simplified and are **not** real NPCI layouts.
 
-**Stack:** PySpark 3.5, Delta Lake 3.2, MinIO (S3), Airflow 2.10, PostgreSQL 16, FastAPI, all local with Docker Compose. No paid cloud services.
+**Stack:** PySpark 3.5 (batch and Structured Streaming), Kafka 4.3, Delta Lake 3.2, MinIO (S3), Airflow 2.10, PostgreSQL 16, FastAPI, all local with Docker Compose. No paid cloud services.
 
 ## Results
 
@@ -57,6 +57,30 @@ Performance report: [docs/performance.md](docs/performance.md). Resume bullets a
 4. **Gold**: recon joins the three sources on `rrn` and applies an ordered decision table from `pipeline/recon/recon_rules.yaml` (first match wins) with a T+1 cutoff, giving one of `matched`, `amount_mismatch`, `missing_in_settlement`, `missing_in_bank`, `duplicate`, `reversed_or_refunded`, `pending`. A merchant daily settlement summary is built from the results.
 5. **Serve**: gold is loaded into Postgres in one transaction and exposed by FastAPI; Airflow runs everything daily or as a parameterised backfill.
 
+## Second project: live streaming view
+
+[`streaming/`](streaming/README.md) runs the same reconciliation on live events, beside the batch pipeline and with the
+same rules. Batch gives the final answer for a day; streaming shows duplicates and wrong amounts while the day is still
+running. The events are replayed from the same synthetic files, so both results can be compared payment by payment.
+
+```mermaid
+flowchart LR
+    F["Landing files"] -->|"replayer,<br/>simulated time"| K["Kafka"]
+    K --> J["Spark Structured Streaming<br/>bronze, silver, live recon"]
+    J --> D[("Delta: streaming/*")]
+    J --> P[("Postgres: stream_recon_live")] --> A["FastAPI /live/..."]
+    BG[("Batch gold")] -.->|"parity check"| D
+```
+
+| | |
+| --- | --- |
+| Final results vs batch | 98,297 of 98,297 payments identical (10% sample, 297,249 events) |
+| Latency, Kafka to Postgres | 16 s median, 22 s for 95% of events (laptop, live-paced run of about 480 events/s) |
+| Throughput when catching up | about 3,000 events/s |
+| Failure test | job killed 3 times with SIGKILL while events came late, twice and out of order: nothing lost, nothing stored twice, final results still equal batch |
+
+Batch does not need any of this: `docker compose up` starts only the batch stack.
+
 ## Quick start
 
 ```powershell
@@ -98,9 +122,10 @@ Then open http://localhost:8000/docs (API) and http://localhost:8080 (Airflow). 
 generator/   synthetic data generator + config.yaml (rows, dates, fault rates)
 pipeline/    bronze/ silver/ recon/ gold/ serving/, spark_session.py, run_all.py, analyze_skew.py
 dags/        Airflow DAGs: upi_recon_daily, upi_recon_backfill, generate_synthetic_data
-api/         FastAPI service
+api/         FastAPI service (batch endpoints and /live)
+streaming/   second project: Kafka replayer and Spark Structured Streaming job (own README)
 tests/       data checks (check_*.py) and API tests (test_api.py)
-docs/        architecture.md, performance.md, interview.md, metrics/*.json
+docs/        architecture.md, performance.md, interview.md, streaming-plan.md, metrics/*.json
 ```
 
 ---

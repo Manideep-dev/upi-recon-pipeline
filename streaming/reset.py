@@ -1,6 +1,6 @@
-"""Start the streaming project from zero: empty its Kafka topics and delete its lake tables.
+"""Start the streaming project from zero: empty its Kafka topics, delete its lake and Postgres tables.
 
-Touches only the upi.* topics and s3a://lake/streaming/. Batch data is never touched.
+Touches only the upi.* topics, s3a://lake/streaming/ and the stream_* tables. Batch data is never touched.
 Stop the streaming job and the replayer first.
 
 Run:
@@ -8,8 +8,10 @@ Run:
 """
 import time
 
+from pipeline.serving.db import connect
 from pipeline.spark_session import get_spark
 from streaming.common import kafka_bootstrap, load_config
+from streaming.serving import ensure_stream_schema
 from streaming.tables import ROOT
 
 
@@ -49,7 +51,12 @@ def main() -> None:
     topics = list(load_config()["topics"].values())
     recreate_topics(spark, topics)
     delete_path(spark, ROOT)
-    print(f"Emptied topics {topics} and deleted {ROOT}")
+    conn = connect()
+    with conn, conn.cursor() as cur:
+        cur.execute("DROP TABLE IF EXISTS stream_recon_live, stream_batches")
+    conn.close()
+    ensure_stream_schema()  # empty tables, so the API answers "nothing yet" instead of failing
+    print(f"Emptied topics {topics}, {ROOT} and the stream_* tables in Postgres")
     spark.stop()
 
 
